@@ -1,4 +1,6 @@
 #import "VersionsViewController.h"
+#import "LoginViewController.h"
+#import "AppleStore.h"
 
 @interface VersionsViewController ()
 @property (nonatomic, strong) NSDictionary *app;
@@ -30,7 +32,7 @@
     [self loadVersions];
 }
 
-#pragma mark - Loading
+#pragma mark - Loading versions
 
 - (void)loadVersions {
     id trackId = self.app[@"trackId"];
@@ -109,6 +111,52 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+#pragma mark - Download request
+
+- (void)presentLoginThen:(void (^)(void))next {
+    LoginViewController *login = [[LoginViewController alloc] init];
+    login.onLogin = next;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:login];
+    nav.view.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)requestDownloadForItem:(NSDictionary *)item {
+    [self.spinner startAnimating];
+    self.tableView.userInteractionEnabled = NO;
+
+    NSString *trackId = [NSString stringWithFormat:@"%@", self.app[@"trackId"]];
+
+    __weak typeof(self) weakSelf = self;
+    [[AppleStore shared] downloadInfoForTrackId:trackId
+                                      versionId:item[@"evid"]
+                                     completion:^(NSDictionary *song, NSString *error) {
+        [weakSelf.spinner stopAnimating];
+        weakSelf.tableView.userInteractionEnabled = YES;
+
+        if (error) {
+            [weakSelf showMessage:error];
+            return;
+        }
+
+        NSDictionary *metadata = [song[@"metadata"] isKindOfClass:[NSDictionary class]] ? song[@"metadata"] : @{};
+        NSString *name = metadata[@"bundleDisplayName"] ?: weakSelf.app[@"trackName"];
+        NSString *received = metadata[@"bundleShortVersionString"] ?: @"؟";
+        NSString *message = [NSString stringWithFormat:@"التطبيق: %@\nالإصدار الذي أرجعته Apple: %@\nالإصدار الذي اخترته: %@\n\nرابط التنزيل جاهز.",
+                             name, received, item[@"version"]];
+
+        NSString *link = song[@"URL"];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"نجح الطلب"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"نسخ الرابط" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [UIPasteboard generalPasteboard].string = link;
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"إغلاق" style:UIAlertActionStyleCancel handler:nil]];
+        [weakSelf presentViewController:alert animated:YES completion:nil];
+    }];
+}
+
 #pragma mark - Table
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -143,14 +191,15 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *item = self.versions[indexPath.row];
 
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"الإصدار %@", item[@"version"]]
-                                                                   message:[NSString stringWithFormat:@"معرّف الإصدار الخارجي:\n%@", item[@"evid"]]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"نسخ المعرّف" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        [UIPasteboard generalPasteboard].string = item[@"evid"];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"إغلاق" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    if ([AppleStore shared].loggedIn) {
+        [self requestDownloadForItem:item];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    [self presentLoginThen:^{
+        [weakSelf requestDownloadForItem:item];
+    }];
 }
 
 @end

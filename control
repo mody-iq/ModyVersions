@@ -1,0 +1,9 @@
+Package: com.mody.versions
+Name: ModyVersions
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: Download and install older versions of apps
+Maintainer: mody
+Author: mody
+Section: Utilities
+Depends: firmware (>= 16.0)

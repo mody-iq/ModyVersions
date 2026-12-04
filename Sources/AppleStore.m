@@ -1,0 +1,273 @@
+#import "AppleStore.h"
+#import <Security/Security.h>
+
+static NSString *const kUserAgent = @"Configurator/2.17 (Macintosh; OS X 15.2; 24C5089c) AppleWebKit/0620.1.16.11.6";
+static NSString *const kKeychainService = @"com.mody.versions.account";
+
+@interface AppleStore () <NSURLSessionTaskDelegate>
+@property (nonatomic, copy) NSString *guid;
+@property (nonatomic, copy, readwrite) NSString *email;
+@property (nonatomic, copy) NSString *dsid;
+@property (nonatomic, copy) NSString *passwordToken;
+@property (nonatomic, copy) NSString *pod;
+@property (nonatomic, strong) NSURLSession *session;
+@end
+
+@implementation AppleStore
+
++ (instancetype)shared {
+    static AppleStore *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ instance = [[AppleStore alloc] init]; });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration defaultSessionConfiguration];
+        config.timeoutIntervalForRequest = 30;
+        _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+        [self loadState];
+        if (_guid.length == 0) {
+            NSString *raw = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
+            _guid = [[raw substringToIndex:12] uppercaseString];
+            [self saveState];
+        }
+    }
+    return self;
+}
+
+- (BOOL)loggedIn {
+    return self.dsid.length > 0 && self.passwordToken.length > 0;
+}
+
+#pragma mark - Keychain
+
+- (NSDictionary *)keychainQuery {
+    return @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kKeychainService,
+        (__bridge id)kSecAttrAccount: @"state"
+    };
+}
+
+- (void)saveState {
+    NSDictionary *state = @{
+        @"guid": self.guid ?: @"",
+        @"email": self.email ?: @"",
+        @"dsid": self.dsid ?: @"",
+        @"token": self.passwordToken ?: @"",
+        @"pod": self.pod ?: @""
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+    if (!data) return;
+
+    SecItemDelete((__bridge CFDictionaryRef)[self keychainQuery]);
+    NSMutableDictionary *add = [[self keychainQuery] mutableCopy];
+    add[(__bridge id)kSecValueData] = data;
+    SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+}
+
+- (void)loadState {
+    NSMutableDictionary *query = [[self keychainQuery] mutableCopy];
+    query[(__bridge id)kSecReturnData] = @YES;
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (status != errSecSuccess || !result) return;
+
+    NSData *data = (__bridge_transfer NSData *)result;
+    NSDictionary *state = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![state isKindOfClass:[NSDictionary class]]) return;
+
+    _guid = state[@"guid"];
+    _email = state[@"email"];
+    _dsid = state[@"dsid"];
+    _passwordToken = state[@"token"];
+    _pod = state[@"pod"];
+}
+
+- (void)logout {
+    self.email = nil;
+    self.dsid = nil;
+    self.passwordToken = nil;
+    self.pod = nil;
+    [self saveState];
+    NSHTTPCookieStorage *storage = [NSHTTPCookieStorage sharedHTTPCookieStorage];
+    for (NSHTTPCookie *cookie in [storage.cookies copy]) {
+        [storage deleteCookie:cookie];
+    }
+}
+
+#pragma mark - Networking
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(nil);
+}
+
+- (void)post:(NSString *)urlString
+        body:(NSDictionary *)body
+     headers:(NSDictionary *)headers
+   redirects:(int)redirectsLeft
+  completion:(void (^)(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error))completion {
+
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, @"رابط غير صالح"); });
+        return;
+    }
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSPropertyListSerialization dataWithPropertyList:body
+                                                                  format:NSPropertyListXMLFormat_v1_0
+                                                                 options:0
+                                                                   error:nil];
+    [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:kUserAgent forHTTPHeaderField:@"User-Agent"];
+    [headers enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+        [request setValue:value forHTTPHeaderField:key];
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    [[self.session dataTaskWithRequest:request
+                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+
+        if (error) {
+            NSString *message = error.localizedDescription;
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
+            return;
+        }
+
+        if (http && http.statusCode >= 300 && http.statusCode < 400 && redirectsLeft > 0) {
+            NSString *location = [http valueForHTTPHeaderField:@"Location"];
+            if (location.length > 0) {
+                [weakSelf post:location body:body headers:headers redirects:redirectsLeft - 1 completion:completion];
+                return;
+            }
+        }
+
+        id plist = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil] : nil;
+        if (![plist isKindOfClass:[NSDictionary class]]) {
+            NSString *message = [NSString stringWithFormat:@"رد غير متوقع من Apple (HTTP %ld)", (long)http.statusCode];
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
+            return;
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(plist, http, nil); });
+    }] resume];
+}
+
+#pragma mark - Login
+
+- (void)loginWithEmail:(NSString *)email
+              password:(NSString *)password
+                  code:(NSString *)code
+            completion:(void (^)(BOOL ok, BOOL needsCode, NSString *message))completion {
+
+    NSString *fullPassword = code.length > 0 ? [password stringByAppendingString:code] : password;
+    NSString *urlString = [NSString stringWithFormat:@"https://auth.itunes.apple.com/auth/v1/native/fast?guid=%@", self.guid];
+    NSDictionary *body = @{
+        @"appleId": email,
+        @"attempt": code.length > 0 ? @"2" : @"4",
+        @"createSession": @"true",
+        @"guid": self.guid,
+        @"password": fullPassword,
+        @"rmp": @"0",
+        @"why": @"signIn"
+    };
+
+    __weak typeof(self) weakSelf = self;
+    [self post:urlString body:body headers:nil redirects:3 completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
+        if (error) {
+            completion(NO, NO, error);
+            return;
+        }
+
+        NSString *dsid = plist[@"dsPersonId"] ? [NSString stringWithFormat:@"%@", plist[@"dsPersonId"]] : nil;
+        NSString *token = [plist[@"passwordToken"] isKindOfClass:[NSString class]] ? plist[@"passwordToken"] : nil;
+
+        if (dsid.length > 0 && token.length > 0) {
+            weakSelf.email = email;
+            weakSelf.dsid = dsid;
+            weakSelf.passwordToken = token;
+            NSString *pod = [response valueForHTTPHeaderField:@"pod"];
+            if (pod.length > 0) weakSelf.pod = pod;
+            [weakSelf saveState];
+            completion(YES, NO, nil);
+            return;
+        }
+
+        NSString *failure = [plist[@"failureType"] isKindOfClass:[NSString class]] ? plist[@"failureType"] : @"";
+        NSString *message = [plist[@"customerMessage"] isKindOfClass:[NSString class]] ? plist[@"customerMessage"] : @"";
+
+        if (failure.length == 0 && [message isEqualToString:@"MZFinance.BadLogin.Configurator_message"]) {
+            completion(NO, YES, @"أدخل رمز التحقق المرسل لأجهزتك");
+            return;
+        }
+
+        if (message.length == 0) message = @"فشل تسجيل الدخول";
+        if (failure.length > 0) message = [NSString stringWithFormat:@"%@ (%@)", message, failure];
+        completion(NO, NO, message);
+    }];
+}
+
+#pragma mark - Download info
+
+- (void)downloadInfoForTrackId:(NSString *)trackId
+                     versionId:(NSString *)versionId
+                    completion:(void (^)(NSDictionary *song, NSString *error))completion {
+
+    if (!self.loggedIn) {
+        completion(nil, @"سجّل الدخول أولاً");
+        return;
+    }
+
+    NSString *pod = self.pod.length > 0 ? self.pod : @"25";
+    NSString *urlString = [NSString stringWithFormat:@"https://p%@-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct?guid=%@", pod, self.guid];
+    NSMutableDictionary *body = [@{
+        @"creditDisplay": @"",
+        @"guid": self.guid,
+        @"salableAdamId": trackId
+    } mutableCopy];
+    if (versionId.length > 0) body[@"externalVersionId"] = versionId;
+
+    NSDictionary *headers = @{ @"X-Dsid": self.dsid, @"iCloud-DSID": self.dsid };
+
+    [self post:urlString body:body headers:headers redirects:3 completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
+        if (error) {
+            completion(nil, error);
+            return;
+        }
+
+        NSString *failure = [plist[@"failureType"] isKindOfClass:[NSString class]] ? plist[@"failureType"] : @"";
+        if ([failure isEqualToString:@"2034"]) {
+            completion(nil, @"انتهت الجلسة، سجّل الدخول من جديد");
+            return;
+        }
+        if ([failure isEqualToString:@"9610"]) {
+            completion(nil, @"هذا التطبيق غير مشترى على هذا الحساب، نزّله مرة من App Store أولاً");
+            return;
+        }
+
+        NSArray *songList = [plist[@"songList"] isKindOfClass:[NSArray class]] ? plist[@"songList"] : nil;
+        NSDictionary *song = songList.firstObject;
+        if (![song isKindOfClass:[NSDictionary class]] || ![song[@"URL"] isKindOfClass:[NSString class]]) {
+            NSString *message = [plist[@"customerMessage"] isKindOfClass:[NSString class]] ? plist[@"customerMessage"] : @"لم ترجع Apple رابط تنزيل";
+            if (failure.length > 0) message = [NSString stringWithFormat:@"%@ (%@)", message, failure];
+            completion(nil, message);
+            return;
+        }
+
+        completion(song, nil);
+    }];
+}
+
+@end

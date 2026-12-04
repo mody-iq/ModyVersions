@@ -21,6 +21,7 @@
     [super viewDidLoad];
     self.title = self.app[@"trackName"];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.tableView.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
 
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
@@ -101,18 +102,18 @@
 }
 
 - (void)showMessage:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ModyVersions"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"الإصدارات القديمة"
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - Table
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    NSString *current = self.app[@"version"] ?: @"?";
-    return [NSString stringWithFormat:@"الإصدار الحالي في المتجر: v%@", current];
+    NSString *current = self.app[@"version"] ?: @"؟";
+    return [NSString stringWithFormat:@"الإصدار الحالي في المتجر: %@", current];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -127,13 +128,13 @@
     }
 
     NSDictionary *item = self.versions[indexPath.row];
-    cell.textLabel.text = [NSString stringWithFormat:@"v%@", item[@"version"]];
+    cell.textLabel.text = [NSString stringWithFormat:@"الإصدار %@", item[@"version"]];
 
     NSString *date = item[@"date"];
     if (date.length > 10) date = [date substringToIndex:10];
     cell.detailTextLabel.text = date.length > 0
-        ? [NSString stringWithFormat:@"ID: %@  •  %@", item[@"evid"], date]
-        : [NSString stringWithFormat:@"ID: %@", item[@"evid"]];
+        ? [NSString stringWithFormat:@"المعرّف: %@  •  %@", item[@"evid"], date]
+        : [NSString stringWithFormat:@"المعرّف: %@", item[@"evid"]];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     return cell;
 }
@@ -142,8 +143,8 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *item = self.versions[indexPath.row];
 
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"v%@", item[@"version"]]
-                                                                   message:[NSString stringWithFormat:@"External Version ID:\n%@", item[@"evid"]]
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"الإصدار %@", item[@"version"]]
+                                                                   message:[NSString stringWithFormat:@"معرّف الإصدار الخارجي:\n%@", item[@"evid"]]
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"نسخ المعرّف" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [UIPasteboard generalPasteboard].string = item[@"evid"];

@@ -111,6 +111,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     completionHandler(nil);
 }
 
+- (NSString *)snippetFromData:(NSData *)data {
+    if (data.length == 0) return @"(فارغ)";
+    NSData *part = [data subdataWithRange:NSMakeRange(0, MIN((NSUInteger)300, data.length))];
+    NSString *text = [[NSString alloc] initWithData:part encoding:NSUTF8StringEncoding];
+    if (!text) text = [[NSString alloc] initWithData:part encoding:NSISOLatin1StringEncoding];
+    return text.length > 0 ? text : @"(غير نصي)";
+}
+
 - (void)post:(NSString *)urlString
         body:(NSDictionary *)body
      headers:(NSDictionary *)headers
@@ -171,7 +179,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 
         id plist = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil] : nil;
         if (![plist isKindOfClass:[NSDictionary class]]) {
-            NSString *message = [NSString stringWithFormat:@"رد غير متوقع من Apple (HTTP %ld)\n%@", (long)http.statusCode, trail ?: @""];
+            NSString *contentType = [http valueForHTTPHeaderField:@"Content-Type"] ?: @"-";
+            NSString *message = [NSString stringWithFormat:@"رد غير متوقع من Apple (HTTP %ld)\nالمضيف: %@\nالنوع: %@\n%@المحتوى: %@",
+                                 (long)http.statusCode,
+                                 url.host ?: @"-",
+                                 contentType,
+                                 trail ?: @"",
+                                 [weakSelf snippetFromData:data]];
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
             return;
         }
@@ -182,27 +196,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 
 #pragma mark - Login
 
-- (void)loginWithEmail:(NSString *)email
-              password:(NSString *)password
-                  code:(NSString *)code
-            completion:(void (^)(BOOL ok, BOOL needsCode, NSString *message))completion {
+- (void)attemptLoginWithEndpoints:(NSArray<NSString *> *)endpoints
+                            index:(NSUInteger)index
+                              log:(NSString *)log
+                             body:(NSDictionary *)body
+                            email:(NSString *)email
+                       completion:(void (^)(BOOL ok, BOOL needsCode, NSString *message))completion {
 
-    NSString *fullPassword = code.length > 0 ? [password stringByAppendingString:code] : password;
-    NSString *urlString = [NSString stringWithFormat:@"https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate?guid=%@", self.guid];
-    NSDictionary *body = @{
-        @"appleId": email,
-        @"attempt": code.length > 0 ? @"2" : @"4",
-        @"createSession": @"true",
-        @"guid": self.guid,
-        @"password": fullPassword,
-        @"rmp": @"0",
-        @"why": @"signIn"
-    };
+    if (index >= endpoints.count) {
+        completion(NO, NO, log);
+        return;
+    }
+
+    NSString *endpoint = endpoints[index];
+    NSURL *endpointURL = [NSURL URLWithString:endpoint];
+    NSString *label = [NSString stringWithFormat:@"%@%@", endpointURL.host ?: @"", endpointURL.path ?: @""];
 
     __weak typeof(self) weakSelf = self;
-    [self post:urlString body:body headers:nil redirects:6 trail:@"" completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
+    [self post:endpoint body:body headers:nil redirects:6 trail:@"" completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
         if (error) {
-            completion(NO, NO, error);
+            NSString *entry = [NSString stringWithFormat:@"— المحاولة %lu: %@ —\n%@\n\n", (unsigned long)(index + 1), label, error];
+            [weakSelf attemptLoginWithEndpoints:endpoints
+                                          index:index + 1
+                                            log:[log stringByAppendingString:entry]
+                                           body:body
+                                          email:email
+                                     completion:completion];
             return;
         }
 
@@ -232,6 +251,30 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         if (failure.length > 0) message = [NSString stringWithFormat:@"%@ (%@)", message, failure];
         completion(NO, NO, message);
     }];
+}
+
+- (void)loginWithEmail:(NSString *)email
+              password:(NSString *)password
+                  code:(NSString *)code
+            completion:(void (^)(BOOL ok, BOOL needsCode, NSString *message))completion {
+
+    NSString *fullPassword = code.length > 0 ? [password stringByAppendingString:code] : password;
+    NSDictionary *body = @{
+        @"appleId": email,
+        @"attempt": code.length > 0 ? @"2" : @"4",
+        @"createSession": @"true",
+        @"guid": self.guid,
+        @"password": fullPassword,
+        @"rmp": @"0",
+        @"why": @"signIn"
+    };
+
+    NSArray<NSString *> *endpoints = @[
+        [NSString stringWithFormat:@"https://auth.itunes.apple.com/auth/v1/native/fast?guid=%@", self.guid],
+        [NSString stringWithFormat:@"https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate?guid=%@", self.guid]
+    ];
+
+    [self attemptLoginWithEndpoints:endpoints index:0 log:@"" body:body email:email completion:completion];
 }
 
 #pragma mark - Download info

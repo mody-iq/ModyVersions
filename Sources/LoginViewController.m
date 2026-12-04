@@ -72,7 +72,7 @@
     self.statusLabel.numberOfLines = 0;
     self.statusLabel.textAlignment = NSTextAlignmentRight;
 
-    UIStackView *stack = [[UIStackView alloc] initArrangedSubviews:@[
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         info, self.emailField, self.passwordField, self.codeField, self.loginButton, self.spinner, self.statusLabel
     ]];
     stack.axis = UILayoutConstraintAxisVertical;

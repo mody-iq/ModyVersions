@@ -115,11 +115,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         body:(NSDictionary *)body
      headers:(NSDictionary *)headers
    redirects:(int)redirectsLeft
+       trail:(NSString *)trail
   completion:(void (^)(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error))completion {
 
     NSURL *url = [NSURL URLWithString:urlString];
-    if (!url) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, @"رابط غير صالح"); });
+    if (!url || url.host.length == 0) {
+        NSString *message = [NSString stringWithFormat:@"رابط غير صالح\n%@", trail ?: @""];
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, message); });
         return;
     }
 
@@ -141,22 +143,35 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
 
         if (error) {
-            NSString *message = error.localizedDescription;
+            NSString *message = [NSString stringWithFormat:@"%@\n%@", error.localizedDescription, trail ?: @""];
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
             return;
         }
 
-        if (http && http.statusCode >= 300 && http.statusCode < 400 && redirectsLeft > 0) {
+        if (http && http.statusCode >= 300 && http.statusCode < 400) {
             NSString *location = [http valueForHTTPHeaderField:@"Location"];
-            if (location.length > 0) {
-                [weakSelf post:location body:body headers:headers redirects:redirectsLeft - 1 completion:completion];
+            NSURL *next = location.length > 0 ? [[NSURL URLWithString:location relativeToURL:url] absoluteURL] : nil;
+            NSString *target = next ? [NSString stringWithFormat:@"%@%@", next.host ?: @"", next.path ?: @""] : @"(بدون Location)";
+            NSString *newTrail = [(trail ?: @"") stringByAppendingFormat:@"%ld ← %@\n", (long)http.statusCode, target];
+
+            if (next && redirectsLeft > 0) {
+                [weakSelf post:next.absoluteString
+                          body:body
+                       headers:headers
+                     redirects:redirectsLeft - 1
+                         trail:newTrail
+                    completion:completion];
                 return;
             }
+
+            NSString *message = [NSString stringWithFormat:@"تعذر متابعة التحويل من Apple\n%@", newTrail];
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
+            return;
         }
 
         id plist = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil] : nil;
         if (![plist isKindOfClass:[NSDictionary class]]) {
-            NSString *message = [NSString stringWithFormat:@"رد غير متوقع من Apple (HTTP %ld)", (long)http.statusCode];
+            NSString *message = [NSString stringWithFormat:@"رد غير متوقع من Apple (HTTP %ld)\n%@", (long)http.statusCode, trail ?: @""];
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, http, message); });
             return;
         }
@@ -173,7 +188,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             completion:(void (^)(BOOL ok, BOOL needsCode, NSString *message))completion {
 
     NSString *fullPassword = code.length > 0 ? [password stringByAppendingString:code] : password;
-    NSString *urlString = [NSString stringWithFormat:@"https://auth.itunes.apple.com/auth/v1/native/fast?guid=%@", self.guid];
+    NSString *urlString = [NSString stringWithFormat:@"https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate?guid=%@", self.guid];
     NSDictionary *body = @{
         @"appleId": email,
         @"attempt": code.length > 0 ? @"2" : @"4",
@@ -185,7 +200,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     };
 
     __weak typeof(self) weakSelf = self;
-    [self post:urlString body:body headers:nil redirects:3 completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
+    [self post:urlString body:body headers:nil redirects:6 trail:@"" completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
         if (error) {
             completion(NO, NO, error);
             return;
@@ -241,7 +256,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 
     NSDictionary *headers = @{ @"X-Dsid": self.dsid, @"iCloud-DSID": self.dsid };
 
-    [self post:urlString body:body headers:headers redirects:3 completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
+    [self post:urlString body:body headers:headers redirects:6 trail:@"" completion:^(NSDictionary *plist, NSHTTPURLResponse *response, NSString *error) {
         if (error) {
             completion(nil, error);
             return;

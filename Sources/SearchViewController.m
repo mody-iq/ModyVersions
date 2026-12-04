@@ -17,7 +17,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"ModyVersions";
+    self.title = @"الإصدارات القديمة";
     self.results = @[];
     self.imageCache = [[NSCache alloc] init];
 
@@ -32,9 +32,11 @@
     self.searchController.searchBar.placeholder = @"ابحث عن تطبيق";
     self.searchController.searchBar.delegate = self;
     self.searchController.searchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.searchController.searchBar.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
+    self.tableView.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
 }
 
 #pragma mark - Search
@@ -95,10 +97,10 @@
 }
 
 - (void)showError:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ModyVersions"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"الإصدارات القديمة"
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -119,9 +121,9 @@
 
     NSDictionary *item = self.results[indexPath.row];
     cell.textLabel.text = item[@"trackName"];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@  •  v%@",
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@  •  الإصدار %@",
                                  item[@"bundleId"] ?: @"",
-                                 item[@"version"] ?: @"?"];
+                                 item[@"version"] ?: @"؟"];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
 
     NSString *urlString = item[@"artworkUrl60"];
